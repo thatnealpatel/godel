@@ -509,6 +509,37 @@
 // as the examples do. Killing the runner with SIGKILL cannot trigger
 // cancellation and is not guaranteed to clean up its scopes.
 //
+// # Running Unix programs
+//
+// [Node.Exec] can name any executable. One node can run an entire
+// inference graph, a deterministic search, or both.
+//
+// Suppose you integrate a polynomial on [0, 1] by the trapezoidal rule.
+// Does doubling the number of intervals always cut the absolute error
+// at least in half? You could write three programs that read the same
+// polynomial on stdin and run them with [Parallel]:
+//
+//	explore := &godel.Node{Exec: "./explore"}
+//	ring := &godel.Node{Exec: "./ring"}
+//	search := &godel.Node{Exec: "./search", Args: []string{"-levels", "12"}}
+//
+// Explore asks a model to devise eight approaches to the problem.
+// It runs each in parallel, has critics challenge the proposals in
+// pairs, and combines the revisions after an independent audit.
+//
+// Ring encodes a specific proof strategy. Four specialists study local
+// error, cancellation, boundary terms, and possible counterexamples.
+// Arrange their claims in a ring and assign a reviewer to each adjacent
+// pair. Each specialist revises its claim using both reviews. A final call
+// identifies the bound they establish or the first gap in the proof.
+//
+// Search checks the first twelve levels with exact arithmetic. A single
+// counterexample can settle the question. Twelve successes cannot.
+//
+// Each program writes its conclusion and evidence to stdout. The join
+// sees three [Result] values, regardless of how many model calls or
+// calculations went into them.
+//
 // # Security
 //
 // This package provides absolutely no security properties: Callers are
