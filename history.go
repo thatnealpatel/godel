@@ -16,6 +16,7 @@ func newRunRecord(p *program, input, directory string) (*runRecord, error) {
 	c := &runRecord{
 		ID:        uuid.NewV7().String(),
 		ProgramID: p.ID,
+		Source:    p.Source,
 		Input:     input,
 		Directory: directory,
 		Status:    "running",
@@ -24,6 +25,35 @@ func newRunRecord(p *program, input, directory string) (*runRecord, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// runRecord retains history, including a
+// possible task for a fresh invocation.
+// A new invocation never restores an
+// earlier run's execution state or
+// identity.
+type runRecord struct {
+	ID               string     `json:"id"`
+	ProgramID        string     `json:"program_id"`
+	Source           string     `json:"source"`
+	Input            string     `json:"input"`
+	Directory        string     `json:"directory"`
+	Status           string     `json:"status"`
+	FinalResponse    string     `json:"final_response"`
+	Stopped          bool       `json:"stopped"`
+	Invocations      []metadata `json:"invocations"`
+	AfterInvocations []metadata `json:"after_invocations,omitempty"`
+	AfterResponse    string     `json:"after_response,omitempty"`
+	AfterError       string     `json:"after_error,omitempty"`
+	Failure          string     `json:"failure"`
+}
+
+func (c *runRecord) save(p *program) error {
+	return atomicJSON(c.path(p), c)
+}
+
+func (c *runRecord) path(p *program) string {
+	return filepath.Join(p.Dir, "runs", c.ID+".json")
 }
 
 // latestFinalResponse scans history under the program
@@ -57,32 +87,4 @@ func latestFinalResponse(p *program) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("godel: no saved nonblank final_response available for program %q; supply a task on stdin", p.ID)
-}
-
-// runRecord retains history, including a
-// possible task for a fresh invocation.
-// A new invocation never restores an
-// earlier run's execution state or
-// identity.
-type runRecord struct {
-	ID                     string     `json:"id"`
-	ProgramID              string     `json:"program_id"`
-	Input                  string     `json:"input"`
-	Directory              string     `json:"directory"`
-	Status                 string     `json:"status"`
-	FinalResponse          string     `json:"final_response"`
-	Stopped                bool       `json:"stopped"`
-	Invocations            []metadata `json:"invocations"`
-	ImprovementInvocations []metadata `json:"improvement_invocations,omitempty"`
-	ImprovementResponse    string     `json:"improvement_response"`
-	ImprovementError       string     `json:"improvement_error"`
-	Failure                string     `json:"failure"`
-}
-
-func (c *runRecord) path(p *program) string {
-	return filepath.Join(p.Dir, "runs", c.ID+".json")
-}
-
-func (c *runRecord) save(p *program) error {
-	return atomicJSON(c.path(p), c)
 }

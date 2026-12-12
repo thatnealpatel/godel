@@ -1,21 +1,16 @@
 // Package godel runs trees of commands, agents, and other `godel` programs.
-// A program chooses a path through its tree to do the work. It can also
+// A program can run branches in parallel or choose one path. It can also
 // revise its live source and start a fresh run with those changes.
 // Self-improvement and looping are optional.
 //
-// A work node can run an executable you write. It reads the task on stdin
-// and writes its result on stdout. It can run a loop of its own; the caller
-// still gets one result. A command can report a decision on stdout and exit
-// successfully for [Node.Next] to interpret it. A nonzero exit fails the
-// invocation; Next is not called.
+// A process reads a task on stdin and writes its result on stdout. [Node.Next]
+// can inspect both the output and the error to choose a continuation. Use
+// [Parallel] to run several trees on the same task and combine their results.
+// An optional [Params.After] tree receives a JSON record of the work.
 //
 // Set [Node.Exec] to the executable and Args to its arguments. For an agent
-// harness such as "claude", "pi", or "codex", choose the noninteractive
-// output mode your program wants to interpret. There is no backend adapter
-// to write; the examples use text output.
-//
-// Put work instructions in Args. The goal passed to [New] gives context to
-// self-improvement; it is not automatically sent to work nodes.
+// harness such as "claude", "pi", or "codex", supply instructions in Args
+// and choose a noninteractive output mode your program can interpret.
 //
 // Start with one useful command. Add transitions for specialized tasks, or invoke
 // another `godel` program to work on a smaller goal. You choose the goal, what
@@ -29,8 +24,8 @@
 // # A first program
 //
 // This program asks Claude Code to analyze Wittgenstein's private-language
-// argument. [New] supplies the goal, [Node] describes the command, and
-// [Godel.Run] executes it and returns its output.
+// argument. [Node] describes the command, and [Run] executes it and returns
+// its output.
 //
 // Put the program in main.go in its own module. Create the module with
 // go mod init example.com/wittgenstein, then add the dependency with
@@ -53,8 +48,7 @@
 //	func main() {
 //		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 //		defer stop()
-//		g := godel.New("Develop a textually grounded analysis of Wittgenstein's private-language argument.")
-//		result, err := g.Run(ctx, &godel.Params{
+//		result, err := godel.Run(ctx, &godel.Params{
 //			Node: &godel.Node{
 //				Exec: "claude",
 //				Args: []string{
@@ -84,7 +78,8 @@
 // its response in [Node.Next] and chooses revision or [Stop].
 //
 // Loop passes the work output to a fresh invocation so the program can examine
-// its answer again. SelfImprove lets it revise the live source between runs.
+// its answer again. In this example, After reviews the saved work record
+// and can revise the live source before the next launch.
 // You can use either option without the other.
 //
 // Use a separate module as above, with authenticated pi and codex on PATH.
@@ -119,33 +114,35 @@
 //		"patel.codes/godel"
 //	)
 //
-//	// parseDecision interprets this program's response format, not a godel protocol.
-//	func parseDecision(text string) (string, error) {
+//	func decide(data []byte, revise *godel.Node) (*godel.Node, error) {
 //		var decision struct {
 //			Action   string `json:"action"`
 //			Question string `json:"question"`
 //			Answer   string `json:"answer"`
 //			Critique string `json:"critique"`
 //		}
-//		if err := json.Unmarshal([]byte(text), &decision); err != nil {
-//			return "", fmt.Errorf("invalid Wittgenstein decision: %w", err)
+//		if err := json.Unmarshal(data, &decision); err != nil {
+//			return nil, fmt.Errorf("invalid Wittgenstein decision: %w", err)
 //		}
 //		if strings.TrimSpace(decision.Question) == "" {
-//			return "", fmt.Errorf("decision must preserve the original question")
+//			return nil, fmt.Errorf("decision must preserve the original question")
 //		}
 //		switch decision.Action {
 //		case "revise":
 //			if strings.TrimSpace(decision.Critique) == "" {
-//				return "", fmt.Errorf("revise decision requires a critique")
+//				return nil, fmt.Errorf("revise decision requires a critique")
 //			}
-//			return decision.Action, nil
+//			if err := os.WriteFile("assessment.json", data, 0600); err != nil {
+//				return nil, err
+//			}
+//			return revise, nil
 //		case "done":
 //			if strings.TrimSpace(decision.Answer) == "" {
-//				return "", fmt.Errorf("done decision requires an answer")
+//				return nil, fmt.Errorf("done decision requires an answer")
 //			}
-//			return decision.Action, nil
+//			return godel.Stop(), nil
 //		default:
-//			return "", fmt.Errorf("unknown decision action %q", decision.Action)
+//			return nil, fmt.Errorf("unknown decision action %q", decision.Action)
 //		}
 //	}
 //
@@ -153,7 +150,6 @@
 //		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 //		defer stop()
 //
-//		g := godel.New("Develop a textually grounded analysis of Wittgenstein's private-language argument.")
 //		revise := &godel.Node{
 //			Exec: "pi",
 //			Args: []string{
@@ -186,27 +182,25 @@
 //	or {"action":"done","question":"the original question verbatim","answer":"the final analysis"}.
 //	Preserve all original qualifications and constraints.`,
 //			},
-//			Next: func(result godel.Result) (*godel.Node, error) {
-//				action, err := parseDecision(result.Text)
+//			Next: func(result godel.Result, err error) (*godel.Node, error) {
 //				if err != nil {
 //					return nil, err
 //				}
-//				if action == "revise" {
-//					if err := os.WriteFile("assessment.json", []byte(result.Text), 0600); err != nil {
-//						return nil, err
-//					}
-//					return revise, nil
-//				}
-//				return godel.Stop(), nil
+//				return decide([]byte(result.Text), revise)
 //			},
 //		}
-//		result, err := g.Run(ctx, &godel.Params{
+//		result, err := godel.Run(ctx, &godel.Params{
 //			Node: node,
-//			SelfImprove: &godel.Node{
+//			After: &godel.Node{
 //				Exec: "codex",
 //				Args: []string{
 //					"exec", "--skip-git-repo-check",
-//					"--dangerously-bypass-approvals-and-sandbox", "-",
+//					"--dangerously-bypass-approvals-and-sandbox",
+//					`Review the JSON work record on stdin. The goal is a textually
+//	grounded analysis of Wittgenstein's private-language argument. Compare
+//	input, final_response, and failure. If the program could better distinguish
+//	textual evidence from interpretation, edit its Go source in the current
+//	directory and check that it builds. Otherwise leave it alone.`,
 //				},
 //			},
 //			Loop: true,
@@ -223,26 +217,76 @@
 //
 // # Making a decision node
 //
-// A [Node] can set Next to choose a continuation from its successful [Result].
+// A [Node] can set Next to choose a continuation from its [Result] and error.
 // The consuming Go program owns the harness prompt and output interpretation.
 // The library owns process execution, traversal, and history. It does not parse
 // decision output or add response instructions to the process's arguments.
 //
 // A useful decision has a concrete question and continuations that act on it.
-// In this example, Pi examines textual support, distinctions between claims,
-// and an objection. The caller's parseDecision uses encoding/json to interpret
-// its chosen response format and rejects invalid responses. Next returns the
-// revision node for gaps, or [Stop] for a supported analysis. These criteria
-// and this JSON schema belong to the example, not to `godel`.
+// The example above asks Pi for JSON in text mode and uses encoding/json
+// to check the reply in Next. Pi's --mode json emits a stream of session
+// events, not a single decision matching a schema.
 //
 // To choose directly from the task, use a root such as
 // &godel.Node{Exec: "cat", Next: choose}. Then choose receives the resolved
 // task in Result.Text, even when the input came from history.
 //
-// At Stop, the assessment's entire Result is retained, including the complete
-// JSON decision.
-// Next does not extract an answer or rewrite the result. Other programs can
-// interpret plain text, structured output, or any other process response.
+// # Structured decisions
+//
+// If your harness supports structured output, give it a schema for the
+// decision and decode the response in [Node.Next]. Check that the chosen
+// action has what it needs. Here, decide requires a critique for revision
+// and an answer for a finished analysis.
+//
+// For example, with Claude Code, pass the schema as one argument to
+// --json-schema. With --output-format json, the decision is in the
+// structured_output field of the response, not the result string.
+// Replace the node declaration in the Pi example with the following:
+//
+//	const schema = `{
+//	  "type": "object",
+//	  "properties": {
+//	    "action": {"type": "string", "enum": ["revise", "done"]},
+//	    "question": {"type": "string"},
+//	    "critique": {"type": "string"},
+//	    "answer": {"type": "string"}
+//	  },
+//	  "required": ["action", "question"],
+//	  "additionalProperties": false
+//	}`
+//	node := &godel.Node{
+//		Exec: "claude",
+//		Args: []string{
+//			"--print", "--output-format", "json", "--json-schema", schema,
+//			"--append-system-prompt", `Assess the supplied answer, not your own.
+//	For a question alone, choose revise and explain what an answer must cover.
+//	For a question and answer, choose revise and give a critique if the answer
+//	lacks textual support, confuses interpretation with evidence, or neglects
+//	a serious objection. Otherwise choose done and copy the full answer.
+//	Always copy the original question verbatim.`,
+//		},
+//		Next: func(r godel.Result, err error) (*godel.Node, error) {
+//			if err != nil {
+//				return nil, err
+//			}
+//			var reply struct {
+//				Subtype  string          `json:"subtype"`
+//				IsError  bool            `json:"is_error"`
+//				Decision json.RawMessage `json:"structured_output"`
+//			}
+//			if err := json.Unmarshal([]byte(r.Text), &reply); err != nil {
+//				return nil, err
+//			}
+//			if reply.IsError || reply.Subtype != "success" || len(reply.Decision) == 0 {
+//				return nil, fmt.Errorf("no structured decision (subtype %q)", reply.Subtype)
+//			}
+//			return decide(reply.Decision, revise)
+//		},
+//	}
+//
+// The reviser reads just the decision from assessment.json. At [Stop],
+// the program returns the entire response, including the outer object.
+// Next chooses a continuation; it does not rewrite the result.
 //
 // # Composing specialists and tools
 //
@@ -252,7 +296,36 @@
 // own continuations. Or use a conventional tool to look up section references.
 // A continuation can itself be a decision tree.
 //
-// Nodes invoke executables. Existing tools and custom harnesses can sit
+// Use [Parallel] to run all three reviews concurrently. Each reviewer can
+// be a whole tree. The join receives three results in declaration order,
+// regardless of which finishes first. It chooses the combined format.
+//
+// If each reviewer prints one JSON value, this join produces JSON Lines
+// (JSONL). Use encoding/json's Compact to validate each value and remove
+// formatting newlines before adding one newline per review:
+//
+//	reviewers := []*godel.Node{reading, research, criticism}
+//	review := godel.Parallel(reviewers, func(results []godel.Result) (godel.Result, error) {
+//		var out bytes.Buffer
+//		for i, r := range results {
+//			if err := json.Compact(&out, []byte(r.Text)); err != nil {
+//				return godel.Result{}, fmt.Errorf("review %d: %w", i, err)
+//			}
+//			out.WriteByte('\n')
+//		}
+//		return godel.Result{Text: out.String()}, nil
+//	})
+//
+// Each line contains the full JSON value from one branch. For just the
+// decisions in the preceding example, extract structured_output from each
+// response before compacting it.
+//
+// Set review.Next to act on the combined text. As with process nodes,
+// the next command still receives the original task on stdin. History
+// records the parallel step with each branch's invocations nested under it.
+// Separate working directories if reviewers write conflicting files.
+//
+// Process nodes invoke executables. Existing tools and custom harnesses can sit
 // alongside agents without sharing an implementation language. A [Node] can
 // also invoke another `godel` program. Here childSource is the child's absolute
 // live-source module directory:
@@ -264,8 +337,8 @@
 //	}
 //
 // Use child as a work node or continuation. It runs in a separate
-// process with its own New/Run, goal, history, and improvement policy.
-// For example, a child with SelfImprove enabled and Loop disabled can examine
+// process with its own call to Run, history, and loop policy.
+// For example, a child with an After tree and Loop disabled can examine
 // an objection to the private-language argument, improve itself, and return
 // its analysis to the parent. A looping child keeps control until it returns
 // or is stopped. Compose programs through subprocess nodes, not repeated
@@ -294,17 +367,14 @@
 // to retain objections that earlier drafts overlooked. These are things to try,
 // not a required design or sequence.
 //
-// With SelfImprove configured, the supplied process reviews the run against
-// the goal. It may edit the live source and retained learning materials, or
-// leave the source alone. Edits affect later launches, not the completed work.
-// The goal passed to New is improvement context. Work and decision nodes need
-// their instructions in Args; the goal is not added to their prompts.
+// Self-improvement is one use of After. The program supplies the goal and
+// instructions in Args. Nothing in [Run] tells a node to change the source.
+// The same mechanism can run a verifier or publish a report instead.
+// Changes to live source affect later launches, not the completed work.
 //
-// Each registered program keeps run records under $HOME/.godel. An improver
-// can keep its own notes in ProgramDirectory; no notes file is required. Run records describe the work, not the
-// source that produced it. `godel` does not copy or version the live source.
-// If you want to compare or undo edits, preserve the source before the run
-// using your own version control or backup workflow.
+// Each registered program keeps run records under $HOME/.godel. They describe
+// the work, not the source that produced it. To compare or undo edits, preserve
+// the source before the run using your own version control or backup workflow.
 //
 // Nodes can include findings, checks, resource reports, or artifact references
 // in their output when useful to later work or improvement. Choose a form that
@@ -320,7 +390,7 @@
 //
 // # Reference: runs and input
 //
-// Construction does not execute work. Call [Godel.Run] exactly once per process
+// Construction does not execute work. Call [Run] exactly once per process
 // lifetime. A second call panics, even if the first call failed.
 //
 // Launch from the consuming program's live-source directory. Its canonical path
@@ -356,90 +426,64 @@
 // as session metadata. A harness that needs a transcript link can save it
 // itself or include it in its output.
 //
-// A failed process returns an error, not a successful partial result.
-// On every returned Run error, the result is nil.
+// Each continuation receives the original input of its tree on stdin, not
+// the preceding process's output. Next sees both the result, including any
+// partial stdout, and the error. Without Next, an error fails the tree.
+// With Next, the returned error decides whether the failure propagates.
+// For example, to try a different process on the same input:
 //
-// Within a run, every continuation receives the original task exactly once on
-// stdin, unchanged. It does not receive the preceding process's output. Args
-// are passed verbatim; the caller supplies all harness and output instructions.
+//	primary.Next = func(r godel.Result, err error) (*godel.Node, error) {
+//		if err != nil {
+//			return fallback, nil
+//		}
+//		return nil, nil
+//	}
 //
-// After a successful process invocation, Next receives its Result by value,
-// with stdout in Text. A missing Next or a nil continuation with nil
-// error is an ordinary leaf: the current Result becomes the tree's result.
-// Next may return another node to continue, or an error to fail execution.
-// Callback errors are retained in the current invocation's observation; partial
-// output remains in history. Next is not called after process failure.
+// Returning nil, nil accepts the current result, even partial output from
+// a failed process. Returning nil, err propagates the error. An unhandled
+// branch failure cancels its siblings and skips the join. Once the branches
+// finish, Next on the parallel node can handle the failure. Cancellation
+// of the enclosing context bypasses Next. Errors in storage, locking, and
+// relaunch go directly to the caller of Run.
 //
 // Returning [Stop] ends the tree normally with the current Result unchanged.
-// Unlike an ordinary leaf, Stop in the work tree also prevents a loop launch.
+// Inside [Parallel], Stop ends only its branch. In the outer work tree,
+// unlike an ordinary leaf, Stop also prevents a loop launch.
 // A Stop root invokes no process and yields an empty Result. Nodes are validated
 // only when reached; cycles continue until canceled or stopped. There is no
 // fixed run limit if the program keeps choosing more work.
 //
-// # Reference: improvement
+// # Reference: After and loops
 //
-// SelfImprove is an optional [Node] tree. Nil disables improvement. Choose its
-// commands, arguments, environment, and operating directories. For example,
-// use Pi with noninteractive text output:
+// Run saves the work record before executing [Params.After]. If set, After
+// runs even when work failed or stopped, unless the context was canceled.
+// It is an ordinary tree. Its input is the saved record as one JSON object,
+// without any prompt. Fields include source (the live source directory),
+// input, final_response (possibly partial), status, stopped, failure, and
+// invocations. The record is updated with the After outcome separately.
 //
-//	improver := &godel.Node{
-//		Exec: "pi",
-//		Args: []string{"--print", "--mode", "text"},
+// An error in After cannot erase a work error. Run returns unhandled errors
+// from either tree, joined if both failed, with a nil result and no relaunch.
+// For a best-effort report, handle the error explicitly:
+//
+//	report.Next = func(_ godel.Result, err error) (*godel.Node, error) {
+//		if err != nil {
+//			log.Printf("report: %v", err)
+//		}
+//		return nil, nil
 //	}
 //
-// Or Claude with noninteractive text output and permission prompts disabled:
-//
-//	improver := &godel.Node{
-//		Exec: "claude",
-//		Args: []string{"--print", "--output-format", "text", "--dangerously-skip-permissions"},
-//	}
-//
-// Set [Params.SelfImprove] to the chosen improver. The complete example above
-// uses Codex. These are process configurations, not backend adapters.
-//
-// Each improvement node's Directory controls only that process's cwd. It does
-// not change source identity or the improvement target. If omitted,
-// Directory defaults to the registered live source for that node. The caller's
-// nodes are not modified. The generated context always identifies the
-// registered live Source separately from those operating directories.
-//
-// Exec, Args, and Env follow the ordinary process contract. Args are passed
-// verbatim. The library adds no flags or prompt arguments. Instead,
-// stdin contains a short instruction to assess the run against the goal, followed
-// by a "# Run context" heading and a JSON object. The object contains the goal
-// and existing run evidence, including Source, input, output, failure, and
-// invocation history. Supply any workflow specific to the program through Args.
-//
-// Every continuation receives that same complete stdin, not the preceding
-// process's output. Next follows the same contract as in the work tree. A leaf
-// or returned Stop retains the current Result unchanged. Stop in the improvement
-// tree ends only improvement; it never suppresses an outer loop launch.
-//
-// Improvement stderr is displayed with a "godel: improvement: " prefix on each
-// line, for every invocation. Errors retain the raw diagnostics. History retains the final response,
-// error, and ordered invocation observations.
-//
-// # Reference: work outcomes and loops
-//
-// Run executes work once and saves the outcome before optional improvement.
-// A work-tree Stop prevents another launch, not an enabled improvement
-// attempt. Failed work can also receive improvement if the context has not
-// been canceled. It is not retried. Run returns the work error, possibly joined
-// with an improvement error, without looping even when Loop is enabled.
+// Stop in After ends only that tree. Neither its result nor its Stop replaces
+// the work tree's result or controls Loop.
 //
 // Restart policy belongs to the caller or an external supervisor. Starting
 // again without explicit input creates a fresh run from the most recent
 // saved nonblank response, possibly partial output from failed work. It does
 // not resume a stopped process or automatically retry the failed task.
 //
-// After successful work, an improvement execution error is recorded and diagnosed.
-// That error alone does not replace the work result or disable looping.
-// Persistence errors, context cancellation, lock errors, and launch errors can
-// still prevent a successful return or another run.
-//
 // If Loop is false or the work tree stopped, Run returns the work result.
 // Otherwise, it replaces the runner with a fresh go run . in the live-source
-// directory. The previous work output becomes stdin, not the improvement
+// directory. The previous work output becomes stdin, not the After
 // response. Only live source is built.
 //
 // Main and setup run again. Contexts and other in-memory state do not survive.
@@ -456,7 +500,7 @@
 // the lock in that gap. The next invocation panics if the competitor still
 // holds it. No lock descriptor is inherited.
 //
-// Each work or improvement node runs in a transient user systemd scope.
+// Each process runs in its own transient user systemd scope.
 // Context cancellation sends SIGKILL to the scope, including descendants that
 // change process groups. There is no process-group fallback if the user manager
 // is unavailable. Waiting for inherited output pipes is bounded.

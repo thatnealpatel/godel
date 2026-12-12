@@ -1,82 +1,114 @@
 package godel
 
-import "context"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+)
 
-func New(goal string) *Godel { return &Godel{goal: goal} }
-
-// Godel runs nodes in pursuit of a program's goal.
-type Godel struct{ goal string }
-
-// Run executes the tree, persists its lifecycle, and optionally
-// improves it. Loop replaces this process with a fresh go run . using
-// the work output as stdin. Nonblank explicit stdin wins; otherwise
-// the latest saved nonblank final_response becomes the task for
-// this fresh run, or an error is returned if none is available. It
-// panics on a second call in the process or lock contention. Process
-// failures and Next errors fail work execution; on all returned
-// errors the result is nil. See the package documentation for process
-// and transition contracts.
-func (g *Godel) Run(ctx context.Context, p *Params) (*Result, error) {
-	return g.run(ctx, p)
+// Run executes params.Node, saves its [Result], and runs the
+// params.After.
+//
+// Run claims input over stdin or the latest, saved, nonblank
+// work output.
+//
+// Run panics on a second call in the same process or contention
+// for the program lock.
+func Run(ctx context.Context, params *Params) (*Result, error) {
+	claimRun()
+	if params == nil || params.Node == nil {
+		return nil, errors.New("godel: params and node are required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	input, err := readTask(ctx)
+	if err != nil {
+		return nil, err
+	}
+	p, err := registerProgram(cwd)
+	if err != nil {
+		return nil, fmt.Errorf("godel: register source: %w", err)
+	}
+	return p.run(ctx, params, input, cwd)
 }
 
-// Params describes one execution and its
-// independent improvement/loop policies.
+// Parallel returns a [Node] that runs one or more branches concurrently
+// on the same input.
+//
+// If all branches succeed, join receives their [Result] values in
+// declaration order. A [Stop] ends only its branch.
+//
+// An unhandled branch error cancels the other branches. Parallel waits
+// for them and skips join.
+//
+// [Node.Next] receives the result and any branch or join error. Parallel
+// ignores the returned node's process fields.
+//
+// Branch callbacks must synchronize access to shared state.
+func Parallel(nodes []*Node, join func([]Result) (Result, error)) *Node {
+	return &Node{parallel: &parallel{
+		branches: slices.Clone(nodes),
+		join:     join,
+	}}
+}
+
+// Stop returns a [Node] that ends the current
+// tree without changing its [Result].
+func Stop() *Node { return &Node{stop: true} }
+
+// Params describes one run. Node is the required work tree.
 type Params struct {
 	Node *Node
 
-	// SelfImprove selects an improvement
-	// tree; nil disables it. Each selected
-	// process receives the complete
-	// instructions and run context on stdin.
-	// Args are passed verbatim. Directory
-	// controls only each process's cwd,
-	// defaulting to live source. Stop ends
-	// only improvement, not Loop.
-	SelfImprove *Node
-	Loop        bool
+	// After runs on the saved work record
+	// as JSON, even after a work error or
+	// Stop, unless canceled. It cannot
+	// replace the work result. An unhandled
+	// error in either tree fails Run and
+	// prevents looping.
+	After *Node
+
+	// Loop launches the live source again
+	// with the work result on stdin unless
+	// the work tree returned Stop.
+	Loop bool
 }
 
-// Node describes a process invocation and
-// an optional transition. Exec names an
-// executable, not a shell command. The
-// caller supplies harness instructions
-// in Args and interprets output in Next.
-// Directory is the operating directory,
-// not the consuming program's source.
+// Node describes a computation and its
+// optional continuation.
 type Node struct {
 	Directory string
 	Exec      string
 	Args      []string
 	Env       []string
 
-	// Next is called with the process Result
-	// only after a successful invocation. It
-	// returns the next node or an execution
-	// error. An absent Next or a nil node
-	// with nil error is an ordinary leaf.
-	// Stop ends the tree normally with
-	// the current Result unchanged. Every
-	// continuation receives the original
-	// stdin, not this Result.
-	Next func(Result) (*Node, error)
-	stop bool
+	// Next receives the result and error of the
+	// process or parallel step. Returning a nil
+	// error handles any failure. A nil node ends
+	// the tree with the current result; another
+	// node receives the same original input.
+	// Without Next, the result and error stand.
+	// Cancellation bypasses Next.
+	Next     func(Result, error) (*Node, error)
+	stop     bool
+	parallel *parallel
 }
 
-// Result carries process stdout. Next
-// receives a successful invocation's
-// Result. Run returns the final work
-// Result only on a nil error.
+// Result carries process stdout or the
+// joined output of a [Node] that was
+// constructed using [Parallel].
 type Result struct {
 	Text string
 }
 
-// Stop constructs a terminal node that ends
-// the current tree normally. In the work
-// tree it also prevents another loop launch;
-// in SelfImprove it ends only improvement.
-// When returned by Next, it preserves the
-// current process Result unchanged. A Stop
-// root invokes no process and returns an
-// empty Result.
-func Stop() *Node { return &Node{stop: true} }
+type parallel struct {
+	branches []*Node
+	join     func([]Result) (Result, error)
+}

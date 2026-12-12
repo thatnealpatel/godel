@@ -26,7 +26,7 @@ func TestRunRecordHistory(t *testing.T) {
 	r.Invocations = []metadata{{
 		Elapsed: time.Millisecond,
 	}}
-	r.ImprovementInvocations = []metadata{
+	r.AfterInvocations = []metadata{
 		{Elapsed: time.Millisecond},
 		{Error: "executable not found"},
 	}
@@ -44,7 +44,7 @@ func TestRunRecordHistory(t *testing.T) {
 	if saved.ID != r.ID || saved.Status != "completed" || saved.Input != "original\n" || saved.FinalResponse != "output\n" || saved.Directory != cwd || saved.ProgramID != p.ID {
 		t.Fatalf("lost history: %+v", saved)
 	}
-	if !reflect.DeepEqual(saved.Invocations, r.Invocations) || !reflect.DeepEqual(saved.ImprovementInvocations, r.ImprovementInvocations) {
+	if !reflect.DeepEqual(saved.Invocations, r.Invocations) || !reflect.DeepEqual(saved.AfterInvocations, r.AfterInvocations) {
 		t.Fatalf("lost work/auxiliary trace: %+v", saved)
 	}
 	var fields map[string]json.RawMessage
